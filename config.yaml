@@ -1,0 +1,69 @@
+api:
+  base_url: "https://api.deepseek.com/v1"   # any OpenAI-compatible endpoint works
+  key_env: "DREAMLOOP_API_KEY"              # which environment variable to read the key from
+  model: "deepseek-chat"
+  timeout: 120
+
+wake:
+  attempts_per_task: 4      # samples per task (temperature diversity -> failed samples feed DPO)
+  temperature: 0.9
+  tasks_per_run: 20
+  skip_solved: true         # tasks that already passed are not repeated
+  seed: null                # set an integer to make task picks reproducible (null = different each run)
+
+night:
+  replay_ratio: 0.3         # share of old (replayed) successes in SFT, against forgetting
+  max_episodes_per_task: 1  # how many SFT samples a single task may contribute at most
+  seed: 42                  # training seed (HF's default is also 42; made explicit here)
+  dpo_beta: 0.1             # DPO beta for night-train --dpo
+
+gate:
+  probes_file: "probes/probe_tasks.json"
+  min_probe_pass: 0.6       # minimum probe pass rate for a candidate adapter
+  regression_tolerance: 0.05 # maximum allowed drop versus the baseline
+  n_attempts: 3             # samples per probe (pass@k), reduces single-sample variance
+  temperature: 0.2          # probe sampling temperature
+
+dream:                        # ===== Dream-RSI paper mechanism line (explore / dream) =====
+  workers: 4                  # W: nodes expanded in parallel per round
+  rounds: 8                   # K1: decision rounds of online exploration
+  replay_rounds: 8            # K2: decision rounds of replay
+  revisions: 3                # M: candidate revisions in the dream stage (incl. incumbent m=0)
+  beta1: 0.01                 # equation 1: cost penalty per revealed node
+  beta2: 0.05                 # equation 1: parallelism reward (average attempts per round)
+  temperature: 0.9            # online generation temperature
+  dev_temperature: 0.3        # policy-developer agent's temperature
+  replay_timeout: 30          # soft timeout of one revision's replay on one world (seconds)
+  explore_timeout: 600        # soft timeout of one whole online policy solve (seconds), against infinite loops in LLM-written policies
+  policy_config: {}           # dict passed to OptimalPolicy.config; the developer agent may switch to other keys
+
+paths:
+  hippocampus: "data/hippocampus.jsonl"
+  task_cache: "data/tasks"
+  paper_cache: "data/cache/paper"        # reference cache of the paper task domains (lasso's sklearn reference etc.)
+  adapters: "data/adapters"
+  sft_out: "data/sft"
+  dpo_out: "data/dpo"
+  policy_dir: "data/policies"          # policy file and candidate revisions (the paper's only rewritten artifact)
+  policy_file: "data/policies/policy.py"
+  dream_history: "data/dreams/trees.jsonl"   # discovery-tree history = the replay world pool
+  dream_selection: "data/policies/selection.json"
+
+lean:
+  # with a lake + mathlib project, set the project root; the verify command is `lake env lean`;
+  # if empty, `lean` is called directly (only compiles tasks that need no mathlib; used for pipeline self-checks)
+  project_dir: ""
+  timeout: 120
+
+paper:                        # ===== paper task domains (lasso/packing/sumdiff/autocorr/kernels) =====
+  lasso:
+    instance_timeout: 20      # wall-clock timeout per candidate solver instance (a whole λ path), in seconds; timeout scores 0
+    # the instance recipes are fixed in tasks/paper/lasso.py (17 timing + 17 fresh gate instances, paper accounting)
+  packing:
+    timeout: 30               # candidate placement program timeout (seconds)
+  sumdiff:
+    timeout: 30
+  autocorr:
+    timeout: 30
+  kernels:
+    timeout: 300              # total GPU compile+verify timeout (seconds); without torch/CUDA the domain returns a readable error

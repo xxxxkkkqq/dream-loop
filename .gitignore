@@ -1,0 +1,15 @@
+# runtime artifacts — every user regenerates their own
+data/
+probes/probe_tasks.json
+
+# python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# rust build outputs and binaries — build from source (see README)
+sandbox/dlbox/target/
+sandbox/dlbox-bin
+sandbox/dlbox/dlbox
