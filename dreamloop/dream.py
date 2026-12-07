@@ -50,9 +50,10 @@ def _score_revision(source, origin, history, cfg, W, K2, beta1, beta2, timeout, 
     => V=None; it does not take part in the argmax."""
     import subprocess, tempfile
     worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "policy_worker.py")
+    beta_grid = (cfg.get("dream", {}) or {}).get("beta_grid", [0.0, 0.25, 0.5, 0.75, 1.0])
     job = {"trees": [t.to_dict() for t in history], "policy": source, "origin": origin,
            "policy_config": policy_config, "workers": W, "round_limit": K2,
-           "beta1": beta1, "beta2": beta2, "timeout": timeout}
+           "beta1": beta1, "beta2": beta2, "beta_grid": beta_grid, "timeout": timeout}
     with tempfile.TemporaryDirectory() as td:
         prefix = dlbox_prefix(td, timeout * len(history) + 30, None, 512)
         env = minimal_env()
@@ -76,8 +77,35 @@ def _score_revision(source, origin, history, cfg, W, K2, beta1, beta2, timeout, 
             entry["V"], entry["error"] = None, "zero revelation: no node revealed in the whole episode; excluded from argmax"
         elif entry.get("V") is not None and entry.get("k") == 0:
             entry["V"], entry["error"] = None, "tampering suspected: nodes revealed with zero rounds"
-    vs = [e["V"] for e in per]
-    return (round(sum(vs) / len(vs), 6) if vs and all(v is not None for v in vs) else None), per
+
+    # Official ranking is a budget/attainment frontier over rho (represented by
+    # beta here), averaged per replay world and penalized by sequential rounds.
+    grouped = {}
+    for entry in per:
+        if entry.get("V") is None:
+            continue
+        grouped.setdefault(entry["world"], []).append(entry)
+    world_rewards = []
+    for rows in grouped.values():
+        ceiling = max(float(r.get("ceiling", 0.0)) for r in rows)
+        if ceiling <= 0:
+            continue
+        points = sorted((int(r["N"]), max(0.0, min(float(r["best"]) / ceiling, 1.0)),
+                         float(r.get("effective_k", r["k"])) / max(1, int(r["N"]))) for r in rows)
+        frontier = []
+        best_attain = -1.0
+        for budget, attain, ratio in points:
+            if attain > best_attain:
+                frontier.append((budget, attain))
+                best_attain = attain
+        auc = sum((attain - (frontier[i - 1][1] if i else 0.0)) *
+                  max(0.0, max(r["N"] for r in rows) - budget)
+                  for i, (budget, attain) in enumerate(frontier)) / max(1, max(r["N"] for r in rows))
+        penalty = sum(ratio for _, _, ratio in points) / len(points)
+        penalty_weight = float((cfg.get("dream", {}) or {}).get("parallelism_penalty", 0.05))
+        world_rewards.append(auc - penalty_weight * penalty)
+    pareto = round(sum(world_rewards) / len(world_rewards), 6) if world_rewards else None
+    return pareto, per
 
 
 def _trail_digest(per_world, cap_worlds=10, cap_rounds=8):
@@ -146,6 +174,7 @@ def dream(cfg, revisions=None):
     beta1, beta2 = float(d.get("beta1", 0.01)), float(d.get("beta2", 0.05))
     timeout = float(d.get("replay_timeout", 30))
     policy_config = d.get("policy_config", {}) or {}
+    beta_grid = d.get("beta_grid", [0.0, 0.25, 0.5, 0.75, 1.0])
     paths = cfg["paths"]
     mock = os.environ.get("DREAMLOOP_MOCK") == "1"
 
@@ -197,6 +226,8 @@ def dream(cfg, revisions=None):
 
     selection = {"ts": time.time(), "mock": mock, "worlds": len(history),
                  "config": {"W": W, "K2": K2, "M": M, "beta1": beta1, "beta2": beta2,
+                            "beta_grid": beta_grid,
+                            "parallelism_penalty": d.get("parallelism_penalty", 0.05),
                             "replay_timeout": timeout},
                  "revisions": [{"m": r["m"], "V": r["V"], "error": r["error"],
                                 "path": r["path"],
@@ -212,7 +243,7 @@ def dream(cfg, revisions=None):
         json.dump(trails, f, ensure_ascii=False, indent=2)
 
     print("== Dream-RSI Stage 2+3 dreaming ==")
-    print(f"worlds={len(history)}  W={W} K2={K2} M={M} beta1={beta1} beta2={beta2}"
+    print(f"worlds={len(history)}  W={W} K2={K2} M={M} beta_grid={beta_grid} beta1={beta1} beta2={beta2}"
           + ("  [MOCK: developer agent skipped; revisions are clones of the incumbent]" if mock else ""))
     for r in results:
         tag = " <- chosen" if r is chosen else ""

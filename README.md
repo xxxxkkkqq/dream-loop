@@ -77,19 +77,20 @@ Dream-RSI's contract, as implemented here:
 
 | Paper mechanism | Where |
 |---|---|
-| Discovery tree (parent chains / workspace snapshots / artifacts / diagnostics / continuous score s_v) | `dreamloop/discovery.py`, persisted to `data/dreams/trees.jsonl` |
-| Stage 1 online exploration: the policy picks ≤W nodes per round; each expansion is one real discovery-agent generate+evaluate | `dreamloop/explore.py` |
-| Policy observation API (prefix visibility; `legal_actions` = root ∪ revealed leaves) | `dreamloop/question.py` |
-| Stage 2 replay simulator: reveals stored results deterministically, never executes any model | replay mode in `question.py` |
-| Equation 1: max s − β1·N + β2·N/max(1,k), averaged over all worlds | `Question.equation1` |
-| Stage 3 dreaming: a fixed LLM developer agent rewrites the policy code, M revisions | `dreamloop/dream.py` + `prompts.DREAM_DEVELOPER` |
-| argmax selection (incumbent included as m=0; replay score never regresses) + redeployment | `dream.py`, chosen/redeploy logic |
+| Discovery grid (fixed branches × refinement attempts / snapshots / artifacts / diagnostics / score s_v) | `dreamloop/discovery.py`, persisted to `data/dreams/trees.jsonl` |
+| Stage 1 online exploration: the policy selects legal grid cells in dependency waves; each cell is one agent generate+evaluate | `dreamloop/explore.py` |
+| Policy observation API (prefix visibility; legal cells have a revealed parent) | `dreamloop/question.py` |
+| Stage 2 replay simulator: reveals only evaluated grid cells deterministically, never executes any model | replay mode in `question.py` |
+| Equation 1: max s − β1·N + β2·N/max(1,k), with worker-capped parallelism metadata | `Question.equation1` |
+| Stage 3 dreaming: a fixed LLM developer agent rewrites the policy code and candidates are replay-scored | `dreamloop/dream.py` + `prompts.DREAM_DEVELOPER` |
+| Candidate selection across budget preferences uses normalized Pareto reward; incumbent is always included | `dream.py`, chosen/redeploy logic |
 | Only the policy changes | `data/policies/policy.py` is the single rewritten file |
 
-**Replay reveal rule** (the paper's own semantics): picking the root reveals the
-root's earliest-created unrevealed child (opens a new branch); picking a
-non-root node reveals its only recorded child, if any; otherwise that slot of
-the round stays empty.
+**Replay reveal rule** (the official implementation): exploration starts from a
+fixed `BRANCHES × (REFINE + 1)` grid. A cell is legal only when its parent is in
+the revealed prefix; replay reveals the stored result for that cell and never
+executes the agent or evaluator. Unevaluated scaffold cells are excluded from
+replay, while attempted failures remain evaluated zero-score cells.
 
 **Prefix visibility** is enforced by construction: the policy receives a facade
 object (`Question.view`) that exposes only the observation/decision surface —

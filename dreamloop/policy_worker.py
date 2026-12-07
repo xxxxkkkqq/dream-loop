@@ -18,21 +18,29 @@ def main():
     from dreamloop.policy_loader import instantiate
     from dreamloop.question import Question
 
-    policy = instantiate(job["policy"], job["origin"], job.get("policy_config") or {})
     per = []
-    for td in job["trees"]:
-        tree = DiscoveryTree.from_dict(td)
-        q = Question(tree, mode="replay", workers=int(job["workers"]),
-                     round_limit=int(job["round_limit"]))
-        try:
-            run_with_timeout(policy.solve, float(job["timeout"]), q.view)
-        except Exception as e:
-            per.append({"world": tree.tree_id, "V": None,
-                        "error": f"{type(e).__name__}: {e}"})
-            continue
-        v, parts = q.equation1(float(job["beta1"]), float(job["beta2"]))
-        per.append({"world": tree.tree_id, "V": round(v, 6), "N": parts["N"],
-                    "k": parts["k"], "best": round(parts["best"], 6), "trail": q.trail})
+    beta_grid = job.get("beta_grid") or [1.0]
+    for beta in beta_grid:
+        policy_config = dict(job.get("policy_config") or {})
+        policy_config["beta"] = float(beta)
+        for td in job["trees"]:
+            tree = DiscoveryTree.from_dict(td)
+            q = Question(tree, mode="replay", workers=int(job["workers"]),
+                         round_limit=int(job["round_limit"]))
+            policy = instantiate(job["policy"], job["origin"], policy_config)
+            try:
+                run_with_timeout(policy.solve, float(job["timeout"]), q.view)
+            except Exception as e:
+                per.append({"beta": beta, "world": tree.tree_id, "V": None,
+                            "error": f"{type(e).__name__}: {e}"})
+                continue
+            v, parts = q.equation1(float(job["beta1"]), float(job["beta2"]))
+            per.append({"beta": beta, "world": tree.tree_id, "V": round(v, 6), "N": parts["N"],
+                        "k": parts["k"], "effective_k": parts.get("effective_k", parts["k"]),
+                        "best": round(parts["best"], 6),
+                        "ceiling": round(max((n.score for n in tree.nodes.values()
+                                               if getattr(n, "evaluated", True) and n.parent_id), default=0.0), 6),
+                        "trail": q.trail})
     with open(sys.argv[2], "w", encoding="utf-8") as f:
         json.dump({"per_world": per}, f, ensure_ascii=False)
 

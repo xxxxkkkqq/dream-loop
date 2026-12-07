@@ -36,6 +36,15 @@ def build_tree():
     return t
 
 
+def build_fixed_tree():
+    t = DiscoveryTree.new("fixed", FakeTask(), baseline_score=0.0)
+    t.scaffold_grid(branches=2, refine=1)
+    t.mark_evaluated("b0_a0", "p", "a0", "", 0.5, False, "wrong")
+    t.mark_evaluated("b1_a0", "p", "b0", "", 1.0, True, "")
+    t.mark_evaluated("b0_a1", "p", "a1", "", 0.7, False, "wrong")
+    return t
+
+
 def replay(tree, batches, W=4, K2=10, beta1=0.01, beta2=0.05):
     q = Question(tree, mode="replay", workers=W, round_limit=K2)
     for b in batches:
@@ -108,6 +117,16 @@ def main():
         qs.append(q)
     assert qs[0].trail == qs[1].trail
     assert len(qs[0].observed()) == 4  # all 4 non-root nodes of the tree get revealed
+
+    # Official fixed-grid semantics: roots are concrete cells, not a synthetic
+    # root action, and unevaluated scaffold tails are absent from replay.
+    fixed = build_fixed_tree()
+    fq = Question(fixed, mode="replay", workers=2, round_limit=2)
+    assert fq.legal_actions() == ["b0_a0", "b1_a0"]
+    fq.probe_batch(["b0_a0", "b1_a0"])
+    assert fq.legal_actions() == ["b0_a1"]
+    fq.probe("b0_a1")
+    assert "b1_a1" not in fq.legal_actions()
 
     print("replay self-test OK")
 

@@ -37,8 +37,8 @@ def history_lock(path, exclusive=True):
 @dataclass
 class DiscoveryNode:
     node_id: str
-    parent_id: str | None   # None for the root node only
-    created_idx: int        # creation order in the tree; replay reveals the root's "earliest-created unrevealed child" by this order
+    parent_id: str | None   # None for the root node only; fixed grids use ROOT as the parent of roots
+    created_idx: int        # creation order in the tree
     depth: int
     snapshot: str           # full context shown to the model at expansion (inherited history + task statement)
     artifact: str           # the model-generated candidate (code/proof)
@@ -47,6 +47,9 @@ class DiscoveryNode:
     valid: bool             # passed the domain correctness gate
     fail_class: str         # "" | assert | timeout | banned | compile | runtime | wrong | api
     agent_calls: int = 1    # discovery-agent calls spent on this node (the paper's cost accounting)
+    evaluated: bool = True  # fixed-grid scaffold nodes are pending until selected online
+    branch: int | None = None
+    attempt: int | None = None
 
 
 @dataclass
@@ -66,23 +69,54 @@ class DiscoveryTree:
                 prompt=task.prompt, baseline_score=float(baseline_score))
         t.nodes[ROOT] = DiscoveryNode(node_id=ROOT, parent_id=None, created_idx=0, depth=0,
                                       snapshot=task.prompt, artifact="", diagnostics="",
-                                      score=0.0, valid=False, fail_class="", agent_calls=0)
+                                      score=0.0, valid=False, fail_class="", agent_calls=0,
+                                      evaluated=True)
         t.creation_order.append(ROOT)
         return t
 
     def add_child(self, parent_id, snapshot, artifact, diagnostics, score, valid, fail_class,
-                  agent_calls=1):
+                  agent_calls=1, node_id=None, branch=None, attempt=None, evaluated=True):
         idx = len(self.creation_order)
-        nid = f"n{idx}"
+        nid = node_id or f"n{idx}"
         parent = self.nodes[parent_id]
         self.nodes[nid] = DiscoveryNode(
             node_id=nid, parent_id=parent_id, created_idx=idx, depth=parent.depth + 1,
             snapshot=snapshot, artifact=artifact, diagnostics=diagnostics,
             score=float(score), valid=bool(valid), fail_class=fail_class,
-            agent_calls=int(agent_calls))
+            agent_calls=int(agent_calls), evaluated=bool(evaluated), branch=branch,
+            attempt=attempt)
         self.creation_order.append(nid)
         self.agent_calls += int(agent_calls)
         return self.nodes[nid]
+
+    def scaffold_grid(self, branches, refine):
+        """Create the official fixed branch × refinement grid before online rollout."""
+        for branch in range(max(1, int(branches))):
+            parent = ROOT
+            for attempt in range(max(0, int(refine)) + 1):
+                nid = f"b{branch}_a{attempt}"
+                if nid in self.nodes:
+                    parent = nid
+                    continue
+                node = self.add_child(
+                    parent, self.prompt, "", "", 0.0, False, "pending",
+                    agent_calls=0, node_id=nid, branch=branch, attempt=attempt,
+                    evaluated=False)
+                parent = node.node_id
+
+    def mark_evaluated(self, node_id, snapshot, artifact, diagnostics, score, valid, fail_class,
+                       agent_calls=1):
+        node = self.nodes[node_id]
+        node.snapshot = snapshot
+        node.artifact = artifact
+        node.diagnostics = diagnostics
+        node.score = float(score)
+        node.valid = bool(valid)
+        node.fail_class = fail_class
+        node.agent_calls = int(agent_calls)
+        node.evaluated = True
+        self.agent_calls += int(agent_calls)
+        return node
 
     def children_of(self, node_id):
         return [self.nodes[n] for n in self.creation_order if self.nodes[n].parent_id == node_id]
@@ -104,8 +138,13 @@ class DiscoveryTree:
                 prompt=d["prompt"], baseline_score=float(d.get("baseline_score", 0.0)),
                 agent_calls=int(d.get("agent_calls", 0)))
         for nd in d["nodes"]:
-            t.nodes[nd["node_id"]] = DiscoveryNode(**nd)
-            t.creation_order.append(nd["node_id"])
+            row = dict(nd)
+            # Keep histories written before the fixed-grid schema readable.
+            row.setdefault("evaluated", True)
+            row.setdefault("branch", None)
+            row.setdefault("attempt", None)
+            t.nodes[row["node_id"]] = DiscoveryNode(**row)
+            t.creation_order.append(row["node_id"])
         return t
 
 

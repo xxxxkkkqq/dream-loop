@@ -19,8 +19,19 @@ Replay reveal rule (the paper's own semantics):
                    or nonexistent, that slot of the round stays empty.
 """
 from dataclasses import dataclass, asdict
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = "r"
+
+
+@dataclass(frozen=True)
+class ActionMeta:
+    id: str
+    branch: int | None
+    seq: int
+    attempt: int
+    parent_id: str | None
+    tags: list[str]
 
 
 class LLMDesignedMethod:
@@ -77,6 +88,34 @@ class _PolicyView:
     def rounds_used(self):
         return self._q.rounds_used()
 
+    def reset(self):
+        return self._q.reset()
+
+    def probe(self, cell):
+        return self._q.probe(cell)
+
+    def step(self, cell):
+        return self._q.step(cell)
+
+    def is_legal(self, cell):
+        return self._q.is_legal(cell)
+
+    @property
+    def budget_spent(self):
+        return self._q.budget_spent
+
+    @property
+    def best_so_far(self):
+        return self._q.best_so_far
+
+    @property
+    def done(self):
+        return self._q.done
+
+    @property
+    def revealed_order(self):
+        return self._q.revealed_order
+
     def probe_batch(self, cells, on_reveal=None):
         return self._q.probe_batch(cells, on_reveal)
 
@@ -97,6 +136,10 @@ class Observation:
     n_valid: int                 # as of this observation: valid / total revealed nodes
     n_total: int
 
+    @property
+    def cell_id(self):
+        return self.branch
+
     def to_dict(self):
         return asdict(self)
 
@@ -106,12 +149,14 @@ class Question:
         assert mode in ("online", "replay")
         self._tree = tree
         self.mode = mode
-        self.executor = executor        # online only: fn(parent_node) -> DiscoveryNode fields
+        self.executor = executor        # online: fn(parent_node[, target_node]) -> fields
         self._W = max(1, int(workers))
         self._round_cap = max(1, int(round_limit))
         self._error_head = error_head
+        self._fixed_grid = any(getattr(n, "branch", None) is not None for n in tree.nodes.values())
         self.revealed = {ROOT}
         self.rounds = 0
+        self.effective_sequential_rounds = 0
         self.trail = []                 # [{round, batch, revealed:[Observation dict]}], all prefix-visible info
         self._view = None
 
@@ -129,26 +174,77 @@ class Question:
         revealed = [self._tree.nodes[n] for n in self._tree.creation_order
                     if n in self.revealed and n != ROOT]
         return Observation(
-            branch=node.node_id, parent=node.parent_id, attempt=node.created_idx,
-            depth=node.depth, score=node.score, evaluated=True, valid=node.valid,
+            branch=node.node_id, parent=node.parent_id, attempt=(node.attempt if node.attempt is not None else node.created_idx),
+            depth=node.depth, score=node.score, evaluated=bool(node.evaluated), valid=node.valid,
             fail_class=node.fail_class, error=(node.diagnostics or "")[: self._error_head],
             delta_vs_baseline=node.score - self._tree.baseline_score,
             delta_vs_parent=(node.score - parent.score) if parent else 0.0,
             n_valid=sum(1 for x in revealed if x.valid), n_total=len(revealed))
 
     def observed(self):
-        return [self._make_obs(self._tree.nodes[n]) for n in self._tree.creation_order
-                if n in self.revealed and n != ROOT]
+        observations = [self._make_obs(self._tree.nodes[n]) for n in self._tree.creation_order
+                        if n in self.revealed and n != ROOT]
+        if self._fixed_grid:
+            return {obs.branch: obs for obs in observations}
+        return observations
+
+    @property
+    def budget_spent(self):
+        return len([n for n in self.revealed if n != ROOT])
+
+    @property
+    def best_so_far(self):
+        return max((self._tree.nodes[n].score for n in self.revealed if n != ROOT), default=0.0)
+
+    @property
+    def done(self):
+        return not self.legal_actions()
+
+    @property
+    def revealed_order(self):
+        return [n for n in self._tree.creation_order if n in self.revealed and n != ROOT]
+
+    def reset(self):
+        self.revealed = {ROOT}
+        self.rounds = 0
+        self.effective_sequential_rounds = 0
+        self.trail = []
+        self._view = None
+
+    def is_legal(self, node_id):
+        return node_id in self.legal_actions()
 
     def legal_actions(self):
+        if self._fixed_grid:
+            # Official semantics: only pending cells whose parent is in the
+            # revealed prefix are selectable; replay never exposes scaffolding.
+            return [n for n in self._tree.creation_order
+                    if n not in self.revealed
+                    and self._tree.nodes[n].parent_id in self.revealed
+                    and (self.mode == "online" or self._tree.nodes[n].evaluated)]
         has_revealed_child = {self._tree.nodes[n].parent_id for n in self.revealed if n != ROOT}
         return [ROOT] + [n for n in self._tree.creation_order
                          if n in self.revealed and n != ROOT and n not in has_revealed_child]
 
+    def probe(self, node_id):
+        out = self.probe_batch([node_id])
+        if not out:
+            raise ValueError(f"illegal or exhausted probe: {node_id}")
+        return out[0]
+
+    def step(self, node_id):
+        return self.probe(node_id)
+
     def legal_roots(self):
+        if self._fixed_grid:
+            return [n for n in self.legal_actions()
+                    if self._tree.nodes[n].parent_id == ROOT]
         return [ROOT]
 
     def opened_branches(self):
+        if self._fixed_grid:
+            return [self._tree.nodes[n].branch for n in self._tree.creation_order
+                    if n in self.revealed and self._tree.nodes[n].parent_id == ROOT]
         return [n for n in self._tree.creation_order
                 if n in self.revealed and self._tree.nodes[n].parent_id == ROOT]
 
@@ -159,6 +255,11 @@ class Question:
         return self._tree.baseline_score
 
     def meta(self, node_id):
+        if self._fixed_grid and node_id in self._tree.nodes and node_id != ROOT:
+            node = self._tree.nodes[node_id]
+            return ActionMeta(node.node_id, node.branch, node.created_idx,
+                              node.attempt if node.attempt is not None else node.created_idx,
+                              node.parent_id, [])
         if node_id in self.revealed and node_id != ROOT:
             return self._make_obs(self._tree.nodes[node_id])
         return None
@@ -177,22 +278,65 @@ class Question:
         cells = [c for c in dict.fromkeys(cells or []) if c in set(self.legal_actions())]
         if self.rounds >= self._round_cap:
             return []
-        cells = cells[: self._W]
+        if not cells and self._fixed_grid:
+            return []
+        if self._fixed_grid:
+            cells.sort(key=lambda c: (self._tree.nodes[c].branch, self._tree.nodes[c].attempt))
+            cells = cells[: self._W]
+        else:
+            cells = cells[: self._W]
         self.rounds += 1
+        self.effective_sequential_rounds += (len(cells) + self._W - 1) // self._W
         out = []
-        for c in cells:
-            node = self._reveal_one(c)
-            if node is None:
-                continue
-            obs = self._make_obs(node)
-            out.append(obs)
-            if on_reveal:
-                on_reveal(obs)
+        if self._fixed_grid and self.mode == "online":
+            # One dependency wave is a real concurrent worker wave. Evaluation
+            # results are committed in stable cell order so replay remains
+            # deterministic even when workers finish in a different order.
+            def run_cell(cell):
+                node = self._tree.nodes[cell]
+                parent = self._tree.nodes[node.parent_id]
+                return cell, self.executor(parent, node)
+
+            with ThreadPoolExecutor(max_workers=self._W) as pool:
+                futures = [pool.submit(run_cell, cell) for cell in cells]
+                fields_by_cell = {}
+                for future in futures:
+                    cell, fields = future.result()
+                    fields_by_cell[cell] = fields
+            for cell in cells:
+                self._tree.mark_evaluated(cell, **fields_by_cell[cell])
+                node = self._tree.nodes[cell]
+                self.revealed.add(cell)
+                obs = self._make_obs(node)
+                out.append(obs)
+                if on_reveal:
+                    on_reveal(obs)
+        else:
+            for c in cells:
+                node = self._reveal_one(c)
+                if node is None:
+                    continue
+                obs = self._make_obs(node)
+                out.append(obs)
+                if on_reveal:
+                    on_reveal(obs)
         self.trail.append({"round": self.rounds, "batch": list(cells),
                            "revealed": [o.to_dict() for o in out]})
         return out
 
     def _reveal_one(self, cell):
+        if self._fixed_grid:
+            node = self._tree.nodes[cell]
+            if self.mode == "online":
+                parent = self._tree.nodes[node.parent_id]
+                try:
+                    fields = self.executor(parent, node)
+                except TypeError:
+                    fields = self.executor(parent)
+                self._tree.mark_evaluated(cell, **fields)
+                node = self._tree.nodes[cell]
+            self.revealed.add(cell)
+            return node
         if self.mode == "online":
             parent = self._tree.nodes[cell]
             fields = self.executor(parent)
@@ -214,11 +358,22 @@ class Question:
         return None
 
     # ---------------- the paper's equation 1 ----------------
+    def get_cost_per_branch_active(self):
+        counts = {}
+        for node_id in self.revealed:
+            if node_id == ROOT:
+                continue
+            branch = self._tree.nodes[node_id].branch
+            counts[branch] = counts.get(branch, 0) + 1
+        return [counts[b] for b in sorted(counts)]
+
     def equation1(self, beta1, beta2):
         """V = max(revealed s_v) − β1·N + β2·N/max(1,k).
         N = number of revealed non-root nodes (execution cost), k = decision rounds
         used; the β2 term rewards average attempts per round (parallelism)."""
         obs = self.observed()
-        n, k = len(obs), self.rounds
-        best = max((o.score for o in obs), default=0.0)
-        return best - beta1 * n + beta2 * (n / max(1, k)), {"N": n, "k": k, "best": best}
+        values = list(obs.values()) if isinstance(obs, dict) else obs
+        n, k = len(values), self.rounds
+        best = max((o.score for o in values), default=0.0)
+        return best - beta1 * n + beta2 * (n / max(1, k)), {
+            "N": n, "k": k, "effective_k": self.effective_sequential_rounds, "best": best}

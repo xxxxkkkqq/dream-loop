@@ -25,12 +25,16 @@ gate:
   temperature: 0.2          # probe sampling temperature
 
 dream:                        # ===== Dream-RSI paper mechanism line (explore / dream) =====
-  workers: 4                  # W: nodes expanded in parallel per round
-  rounds: 8                   # K1: decision rounds of online exploration
-  replay_rounds: 8            # K2: decision rounds of replay
-  revisions: 3                # M: candidate revisions in the dream stage (incl. incumbent m=0)
+  workers: 10                 # W: concurrent agent workers (official Table 3)
+  branches: 10                # B: fixed root branches per online round
+  refine: 10                  # R: refinement attempts after each root
+  rounds: 11                  # K1: dependency waves in online exploration
+  replay_rounds: 11           # K2: dependency waves in replay
+  revisions: 4                # M: incumbent plus 3 policy rewrites
   beta1: 0.01                 # equation 1: cost penalty per revealed node
   beta2: 0.05                 # equation 1: parallelism reward (average attempts per round)
+  beta_grid: [0.0, 0.25, 0.5, 0.75, 1.0]  # official budget-preference sweep
+  parallelism_penalty: 0.05  # Pareto reward penalty for sequential replay
   temperature: 0.9            # online generation temperature
   dev_temperature: 0.3        # policy-developer agent's temperature
   replay_timeout: 30          # soft timeout of one revision's replay on one world (seconds)

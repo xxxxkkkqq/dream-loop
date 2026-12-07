@@ -79,11 +79,8 @@ def _mock_candidate(task, parent):
 
 
 def _make_executor(cfg, task, temperature):
-    """Returns fn(parent_node) -> DiscoveryNode fields. One call = one discovery-agent
-    generate + evaluate. Generation and verification are fully wrapped in exception
-    protection: any single failure lands as a failed node and never blows up the
-    whole exploration round."""
-    def exec_node(parent):
+    """Return a fixed-grid cell executor: one selected cell costs one agent call."""
+    def exec_node(parent, target=None):
         snapshot = _render_snapshot(task, parent)
         artifact = ""
         try:
@@ -102,9 +99,10 @@ def _make_executor(cfg, task, temperature):
         except Exception as e:
             return dict(snapshot=snapshot, artifact=artifact,
                         diagnostics=f"generation/verification failed: {e}",
-                        score=0.0, valid=False, fail_class="harness")
+                        score=0.0, valid=False, fail_class="harness", agent_calls=1)
         return dict(snapshot=snapshot, artifact=artifact, diagnostics=(log or "")[:2000],
-                    score=score, valid=(verdict == "pass"), fail_class=_fail_class(verdict, log))
+                    score=score, valid=(verdict == "pass"), fail_class=_fail_class(verdict, log),
+                    agent_calls=1)
     return exec_node
 
 
@@ -148,6 +146,11 @@ def explore(cfg, source="humaneval", task_id=None, rounds=None, workers=None):
         tree = DiscoveryTree.new(
             tree_id=f"t{len(history) + 1:03d}-{task.id.replace('/', '_')}-{int(time.time()) % 100000}",
             task=task, baseline_score=baseline)
+        # Official DREAM-RSI scaffolds a fixed B x (R + 1) grid before policy
+        # execution. This makes online and replay action spaces identical.
+        branches = int(d.get("branches", W))
+        refine = int(d.get("refine", max(0, K1 - 1)))
+        tree.scaffold_grid(branches, refine)
         q = Question(tree, mode="online", executor=_make_executor(cfg, task, temperature),
                      workers=W, round_limit=K1)
 
