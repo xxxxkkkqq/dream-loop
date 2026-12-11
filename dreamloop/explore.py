@@ -11,17 +11,15 @@ interface are all frozen.
 import os, random, time
 
 from .discovery import DiscoveryTree, history_lock, load_history, save_history
-from .guard import run_with_timeout
+from .policy_runtime import IsolatedPolicy, decision_payload
 from .llm import chat, extract_fence
-from .policy_loader import instantiate, load_policy_source
+from .policy_loader import load_policy_source
 from .prompts import EXPLORER_CODE, EXPLORER_LEAN, PAPER_EXPLORER_SYSTEM
 from .question import Question
 from .tasks import humaneval as _humaneval, minif2f as _minif2f
 from .tasks import paper as _paper
-from .verifiers import lean_check
-from .verifiers.paper import (autocorr_verify, kernels_verify, lasso_verify,
-                              packing_verify, sumdiff_verify)
-from .verifiers.python_exec_graded import run_graded
+from .evaluators import EvaluatorBroker
+from .evaluators.broker import PAPER_VERIFIERS  # compatibility export; execution stays in broker
 
 SOURCES = {"humaneval": _humaneval.load, "lean": _minif2f.load,
            "lasso": _paper.lasso.load, "packing": _paper.packing.load,
@@ -31,13 +29,6 @@ SYSTEM = {"code": EXPLORER_CODE, "lean": EXPLORER_LEAN,
           "lasso": PAPER_EXPLORER_SYSTEM, "packing": PAPER_EXPLORER_SYSTEM,
           "sumdiff": PAPER_EXPLORER_SYSTEM, "autocorr": PAPER_EXPLORER_SYSTEM,
           "kernels": PAPER_EXPLORER_SYSTEM}
-# Paper task domains: domain -> continuous-scoring verifier (same contract as
-# run_graded: (score, verdict, log))
-PAPER_VERIFIERS = {"lasso": lasso_verify.run, "packing": packing_verify.run,
-                   "sumdiff": sumdiff_verify.run, "autocorr": autocorr_verify.run,
-                   "kernels": kernels_verify.run}
-
-
 def _render_snapshot(task, parent):
     """The child node's workspace: task statement + parent attempt and its
     diagnostics (paper: preserves inherited history). Paper-domain artifacts are
@@ -70,7 +61,7 @@ def _mock_candidate(task, parent):
             return parent.artifact
         entry = task.meta.get("entry_point", "f")
         return f"def {entry}(*args, **kwargs):\n    raise NotImplementedError\n"
-    if task.domain in PAPER_VERIFIERS:
+    if task.domain in EvaluatorBroker.PAPER_DOMAINS:
         mock = task.meta.get("mock_artifact", "")
         if parent.parent_id is None or not (parent.valid and parent.artifact):
             return mock
@@ -89,13 +80,8 @@ def _make_executor(cfg, task, temperature):
             else:
                 raw = chat(cfg, SYSTEM[task.domain], snapshot, temperature)
                 artifact = extract_fence(raw)
-            if task.domain == "code":
-                score, verdict, log = run_graded(artifact, task)
-            elif task.domain in PAPER_VERIFIERS:
-                score, verdict, log = PAPER_VERIFIERS[task.domain](artifact, task, cfg)
-            else:
-                verdict, log = lean_check.run(artifact, task, cfg)
-                score = 1.0 if verdict == "pass" else 0.0
+            result = EvaluatorBroker(cfg).evaluate(artifact, task)
+            score, verdict, log = result.score, result.verdict, result.diagnostics
         except Exception as e:
             return dict(snapshot=snapshot, artifact=artifact,
                         diagnostics=f"generation/verification failed: {e}",
@@ -112,6 +98,8 @@ def _fail_class(verdict, log):
     log = log or ""
     if "timeout" in log:
         return "timeout"
+    if verdict == "toolchain_missing":
+        return "toolchain_missing"
     if "infeasible" in log:          # constraint violations in packing/sumdiff/autocorr
         return "infeasible"
     if "sorry" in log or "admit" in log:
@@ -137,7 +125,7 @@ def explore(cfg, source="humaneval", task_id=None, rounds=None, workers=None):
         raise SystemExit(f"no tasks for source {source}")
     task = next((t for t in tasks if t.id == task_id), None)
     if task is None:
-        task = random.choice(tasks)  # same as wake: unseeded; how tasks are drawn is part of exploration
+        task = random.choice(tasks)  # unseeded; how tasks are drawn is part of exploration
 
     with history_lock(history_path):  # exclusive lock around read-modify-write, so concurrent explores don't drop trees
         history = load_history(history_path)
@@ -155,11 +143,18 @@ def explore(cfg, source="humaneval", task_id=None, rounds=None, workers=None):
                      workers=W, round_limit=K1)
 
         src = load_policy_source(cfg["paths"]["policy_file"])
-        policy = instantiate(src, cfg["paths"]["policy_file"], d.get("policy_config", {}))
         err = None
         try:
-            # the policy is LLM-rewritten code: soft timeout against infinite loops (explore_timeout, seconds)
-            run_with_timeout(policy.solve, float(d.get("explore_timeout", 600)), q.view)
+            # Only the revealed prefix crosses this boundary, never a tree or key.
+            with IsolatedPolicy(src, d.get("policy_config", {}),
+                                timeout=float(d.get("explore_timeout", 600))) as policy:
+                while q.rounds_used() < K1:
+                    actions = policy.decide(decision_payload(q))
+                    if not actions:
+                        break
+                    q.probe_batch(actions)
+                if q.rounds_used() >= K1 and policy.decide(decision_payload(q)):
+                    raise ValueError("policy proposed actions after the round cap")
         except Exception as e:  # keep whatever the tree grew even if the policy crashes
             err = f"{type(e).__name__}: {e}"
 

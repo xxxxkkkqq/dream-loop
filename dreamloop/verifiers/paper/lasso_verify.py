@@ -27,7 +27,7 @@ Cache safety (two hard rules):
   recipe changes or file corruption trigger a rebuild and stale caches can never
   silently take part in scoring.
 """
-import ast, hashlib, json, math, os, re, time
+import ast, hashlib, json, math, os, re
 
 from ._sandbox import run_program
 from ...tasks.paper import lasso as lasso_task
@@ -115,9 +115,11 @@ def _measure_reference_time(npz_path, per_timeout):
     different machine load will see noise around it — an inherent trade-off of the
     cache design, see README.)"""
     import numpy as np
+    with open(npz_path, "rb") as f:
+        npz_bytes = f.read()
     out, err, rc, timed_out = run_program(
-        {"ref_timer.py": _REF_TIMER}, "ref_timer.py",
-        timeout=per_timeout + 60, mem_mb=2048, argv=[npz_path])
+        {"ref_timer.py": _REF_TIMER, "ref_inst.npz": npz_bytes}, "ref_timer.py",
+        timeout=per_timeout + 60, mem_mb=2048, argv=["ref_inst.npz"])
     t = None
     for line in (out or "").splitlines():
         parts = line.split()
@@ -127,7 +129,8 @@ def _measure_reference_time(npz_path, per_timeout):
         return (f"sklearn reference timing failed (rc={rc}{', timed out' if timed_out else ''})\n"
                 f"{err.strip()[-400:]}")
     try:
-        data = dict(np.load(npz_path))
+        with np.load(npz_path) as d:
+            data = {k: d[k] for k in d.files}
     except Exception as e:
         try:
             os.remove(npz_path)
@@ -187,7 +190,8 @@ def _npz_sig(path):
 def _npz_lacks(path, key):
     import numpy as np
     try:
-        return key not in np.load(path)
+        with np.load(path) as d:
+            return key not in d
     except Exception:
         return True  # treat corrupt as missing so the caller's signature check rebuilds
 
@@ -198,8 +202,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # the script dir
 import numpy as np
 import solution
 
-@RECIPE@
-
 def _lasso_obj(X, y, w, lam):
     n = X.shape[0]
     r = y - X @ w
@@ -209,9 +211,9 @@ def _main():
     mode, per_timeout = sys.argv[1], float(sys.argv[2])
     paths = sys.argv[3:]
     for i, path in enumerate(paths):
-        d = np.load(path)
-        X, y, alphas = d["X"], d["y"], d["alphas"]
-        ref_F = d["ref_F"] if mode == "gate" else None
+        with np.load(path) as d:
+            X, y, alphas = d["X"], d["y"], d["alphas"]
+            ref_F = d["ref_F"] if mode == "gate" else None
 
         def _h(signum, frame):
             raise TimeoutError("__instance_timeout__")
@@ -257,9 +259,7 @@ def _run_phase(artifact, npz_paths, mode, per_timeout):
     (argv carries relative paths), so the cache originals are invisible to
     candidate code, closing the "rewrite t_ref/ref_F to persistently poison
     scoring" channel."""
-    # the harness is full of f-string braces, so str.format is unusable; two slots are filled with replace
-    harness = _HARNESS.replace("@RECIPE@", lasso_task.recipe_source()) \
-                      .replace("@GATE_TOL@", repr(GATE_TOL))
+    harness = _HARNESS.replace("@GATE_TOL@", repr(GATE_TOL))
     files = {"solution.py": artifact, "harness.py": harness}
     staged = []
     for i, p in enumerate(npz_paths):
@@ -335,7 +335,10 @@ def run(artifact, task, cfg=None):
 
     import numpy as np
     try:
-        t_refs = [float(np.load(p)["t_ref"]) for p in time_paths]
+        t_refs = []
+        for p in time_paths:
+            with np.load(p) as d:
+                t_refs.append(float(d["t_ref"]))
     except Exception as e:
         return 0.0, "error", f"failed to read the reference cache (delete {cache_dir} to rebuild): {e}"
     ratios = [max(t_ref, 1e-9) / max(t_cand, 1e-9) for t_ref, t_cand in zip(t_refs, t_cands)]

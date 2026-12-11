@@ -1,0 +1,10 @@
+{
+  "name": "dream-loop-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/stores.test.mjs && node test/api.test.mjs && node test/recovery.test.mjs && node test/soak.test.mjs && node test/worker.test.mjs",
+    "serve": "python3 -m http.server 4173",
+    "check": "node --check src/app.mjs && node --check src/api.mjs && node --check src/stores.mjs && node --check src/worker.mjs"
+  }
+}

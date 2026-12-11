@@ -52,13 +52,20 @@ def _check_feasible(circles, n, tol):
         x1, y1, r1 = pts[i]
         for j in range(i + 1, n):
             x2, y2, r2 = pts[j]
-            dist = math.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2)
+            sum_r = r1 + r2
+            dx = abs(x1 - x2)
+            if dx + tol >= sum_r:
+                continue
+            dy = abs(y1 - y2)
+            if dy + tol >= sum_r:
+                continue
+            dist = math.hypot(dx, dy)
             # compare distances, not squared distances: the squared form squares the
             # negative slack of r_i+r_j<tol into a positive, miskilling degenerate
             # r=0 circles (the paper allows r_i ≥ 0)
-            if dist + tol < r1 + r2:
+            if dist + tol < sum_r:
                 return False, (f"circles {i} and {j} overlap: dist={dist:.12f} < "
-                               f"r_i+r_j−tol={r1 + r2 - tol:.12f}")
+                               f"r_i+r_j−tol={sum_r - tol:.12f}")
     return True, ""
 
 

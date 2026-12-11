@@ -3,9 +3,9 @@
 Contract from the paper's Appendix B.2: the policy is a class
 OptimalPolicy(LLMDesignedMethod) implementing solve(self, question, budget=None);
 across the whole RSI loop this {method_file} is the only artifact that gets
-rewritten. On load, the base class and config are injected into the namespace,
-so the policy file needs no imports and cannot reach any other module of the
-repo (one of the architectural guarantees of prefix visibility).
+rewritten. Production execution uses policy_runtime's isolated worker and data-only
+prefix protocol. The legacy instantiate helper is only for trusted self-tests;
+Python exec and object facades are not a security boundary.
 """
 import os
 
@@ -33,8 +33,8 @@ def load_policy_source(policy_file):
 def instantiate(source, origin, config):
     """exec-load the policy source and return an OptimalPolicy instance.
 
-    Note: this executes LLM-rewritten code; callers should wrap it in
-    guard.run_with_timeout.
+    Trusted tests only. Production callers must use IsolatedPolicy, never this
+    helper: a soft timeout does not isolate code, imports or credentials.
     """
     g = {"__name__": "dreamloop_user_policy", "LLMDesignedMethod": LLMDesignedMethod}
     exec(compile(source, origin or "<policy>", "exec"), g)

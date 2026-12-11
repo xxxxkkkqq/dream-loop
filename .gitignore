@@ -1,6 +1,5 @@
 # runtime artifacts — every user regenerates their own
 data/
-probes/probe_tasks.json
 
 # python
 __pycache__/
@@ -13,3 +12,9 @@ __pycache__/
 sandbox/dlbox/target/
 sandbox/dlbox-bin
 sandbox/dlbox/dlbox
+src-tauri/target/
+src-tauri/gen/
+
+# local agent/design docs (kept local; not synced to GitHub)
+.claude/
+docs/

@@ -1,6 +1,7 @@
 import json, os
 
-from .base import Task, save_cache, load_cache
+from .base import Task, save_cache
+from ..verifiers.lean_check import manifest_for
 
 # Lean 4 statement set. v0 ships 8 theorems that depend only on the Lean core
 # library (verifiable once elan is installed, no mathlib needed), enough to get
@@ -30,7 +31,8 @@ def _builtin_tasks():
             domain="lean",
             prompt=(f"Prove the following Lean 4 theorem. Output only the proof body after `:= by`, "
                     f"inside one ```lean code block; do not use sorry and do not modify the theorem statement.\n\n```lean\n{stmt}\n```"),
-            meta={"statement": stmt},
+            meta={"statement": stmt, "manifest": manifest_for(stmt)},
+
         ))
     return tasks
 
@@ -52,14 +54,14 @@ def _load_extra(cache_dir):
             tasks.append(Task(id=d["id"], domain="lean",
                               prompt=f"Prove the following Lean 4 theorem. Output only the proof body after `:= by`, "
                                      f"inside one ```lean code block; do not use sorry.\n\n```lean\n{stmt}\n```",
-                              meta={"statement": stmt}))
+                              meta={"statement": stmt, "manifest": manifest_for(stmt)}))
     return tasks
 
 
 def load(cache_dir):
-    cached = load_cache(cache_dir, "lean")
-    if cached is not None:
-        return cached
+    # This corpus is local and cheap to load. Rebuild from its canonical source,
+    # not a stale generated cache (which may contain obsolete manifest hashes or
+    # changed built-in theorem signatures).
     tasks = _builtin_tasks() + _load_extra(cache_dir)
     if tasks:
         save_cache(tasks, cache_dir, "lean")

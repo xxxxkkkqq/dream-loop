@@ -14,22 +14,20 @@ The paper's contract:
 - model, verifiers, and the developer agent itself are all frozen; the only
   rewritten artifact is the policy file.
 """
-import json, os, shutil, time
-
-import sys
+import json, math, os, time
 
 from .discovery import history_lock, load_history
 from .llm import chat, extract_python
 from .policy_loader import BUILTIN_POLICY
 from .prompts import DREAM_DEVELOPER
-from .verifiers.python_exec import dlbox_prefix, minimal_env, sandbox_argv
+from .policy_runtime import atomic_policy_write, score_tree
 
 API_REFERENCE = """Observation API (the `question` object; the same code runs the online
   exploration this way):
-  q.observed()        -> list of revealed nodes (branch/parent/attempt/depth/score/valid/
+  q.observed()        -> dict cell_id -> observation of revealed nodes (branch/parent/attempt/depth/score/valid/
                          fail_class/error/delta_vs_baseline/delta_vs_parent/n_valid/n_total)
-  q.legal_actions()   -> selectable nodes (root "r" + revealed childless nodes)
-  q.legal_roots()     -> legal roots, always ["r"]
+  q.legal_actions()   -> concrete legal fixed-grid cell IDs (parent is revealed)
+  q.legal_roots()     -> currently legal root cells
   q.opened_branches() -> revealed children of the root (head of each chain)
   q.meta(node_id)     -> observation of one revealed node; None if unrevealed
   q.max_parallelism() / q.baseline_score() / q.round_limit() / q.rounds_used()
@@ -48,35 +46,23 @@ def _score_revision(source, origin, history, cfg, W, K2, beta1, beta2, timeout, 
     """Replay one candidate revision over all worlds (subprocess, optional dlbox sandbox).
     Returns (V^m or None, per_world details). Any crash/timeout/cheating in any world
     => V=None; it does not take part in the argmax."""
-    import subprocess, tempfile
-    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "policy_worker.py")
     beta_grid = (cfg.get("dream", {}) or {}).get("beta_grid", [0.0, 0.25, 0.5, 0.75, 1.0])
-    job = {"trees": [t.to_dict() for t in history], "policy": source, "origin": origin,
-           "policy_config": policy_config, "workers": W, "round_limit": K2,
-           "beta1": beta1, "beta2": beta2, "beta_grid": beta_grid, "timeout": timeout}
-    with tempfile.TemporaryDirectory() as td:
-        prefix = dlbox_prefix(td, timeout * len(history) + 30, None, 512)
-        env = minimal_env()
-        env["HOME"] = os.environ.get("HOME", "/tmp")  # the worker imports the repo (/home stays readable, not masked)
-        job_path = os.path.join(td, "job.json")
-        out_path = os.path.join(td, "out.json")
-        with open(job_path, "w", encoding="utf-8") as f:
-            json.dump(job, f, ensure_ascii=False)
-        cmd = sandbox_argv(prefix, [sys.executable, "-I", worker, job_path, out_path], env)
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout * len(history) + 60,
-                               cwd=td, env=env)
-            if p.returncode != 0 or not os.path.exists(out_path):
-                return None, [{"world": "*", "V": None,
-                               "error": f"worker failed rc={p.returncode}\n{(p.stderr or '')[-400:]}"}]
-            per = json.load(open(out_path, encoding="utf-8"))["per_world"]
-        except subprocess.TimeoutExpired:
-            return None, [{"world": "*", "V": None, "error": "worker timeout"}]
+    per = []
+    for tree in history:
+        _, rows = score_tree(source, tree, workers=W, round_limit=K2,
+                             beta1=beta1, beta2=beta2, beta_grid=beta_grid,
+                             timeout=timeout, policy_config=policy_config)
+        per.extend(rows)
     for entry in per:  # two more gates inside the parent: zero revelation / tampering
         if entry.get("V") is not None and entry.get("N") == 0:
             entry["V"], entry["error"] = None, "zero revelation: no node revealed in the whole episode; excluded from argmax"
         elif entry.get("V") is not None and entry.get("k") == 0:
             entry["V"], entry["error"] = None, "tampering suspected: nodes revealed with zero rounds"
+
+    # Missing, failed, timed-out or tampered rows disqualify the WHOLE revision.
+    if (len(per) != len(history) * len(beta_grid) or not per
+            or any(row.get("V") is None or not math.isfinite(float(row["V"])) for row in per)):
+        return None, per
 
     # Official ranking is a budget/attainment frontier over rho (represented by
     # beta here), averaged per replay world and penalized by sequential rounds.
@@ -159,6 +145,10 @@ def _revise(cfg, current_src, results, d, mock):
         return None, "no policy code in reply"
     if "OptimalPolicy" not in src or "def solve" not in src:
         return None, "reply does not define OptimalPolicy.solve"
+    # Every revision targets this API. Keep deployment from silently falling back
+    # to the builtin merely because the developer omitted the version marker.
+    if "DREAMLOOP_POLICY_API" not in src:
+        src += '\nDREAMLOOP_POLICY_API = "fixed-grid-v1"\n'
     try:
         compile(src, "revision", "exec")
     except SyntaxError as e:
@@ -186,7 +176,8 @@ def dream(cfg, revisions=None):
     os.makedirs(paths["policy_dir"], exist_ok=True)
     policy_file = paths["policy_file"]
     if not os.path.exists(policy_file):  # first dream: deploy the built-in hand-written policy as the incumbent
-        shutil.copy(BUILTIN_POLICY, policy_file)
+        with open(BUILTIN_POLICY, encoding="utf-8") as f:
+            atomic_policy_write(policy_file, f.read())
     with open(policy_file, encoding="utf-8") as f:
         incumbent_src = f.read()
 
@@ -220,8 +211,7 @@ def dream(cfg, revisions=None):
     if chosen["m"] != 0:
         with open(chosen["path"], encoding="utf-8") as f:
             chosen_src = f.read()
-        with open(policy_file, "w", encoding="utf-8") as f:
-            f.write(chosen_src)
+        atomic_policy_write(policy_file, chosen_src)
         redeployed = True
 
     selection = {"ts": time.time(), "mock": mock, "worlds": len(history),
@@ -235,12 +225,10 @@ def dream(cfg, revisions=None):
                                               for p in r["per_world"]]}
                                for r in results],
                  "chosen_m": chosen["m"], "redeployed": redeployed}
-    with open(paths["dream_selection"], "w", encoding="utf-8") as f:
-        json.dump(selection, f, ensure_ascii=False, indent=2)
+    atomic_policy_write(paths["dream_selection"], json.dumps(selection, ensure_ascii=False, indent=2))
     trails = {"revisions": [{"m": r["m"], "per_world": r["per_world"]} for r in results]}
-    with open(os.path.join(os.path.dirname(paths["dream_history"]),
-                           "last_replay_trails.json"), "w", encoding="utf-8") as f:
-        json.dump(trails, f, ensure_ascii=False, indent=2)
+    atomic_policy_write(os.path.join(os.path.dirname(paths["dream_history"]), "last_replay_trails.json"),
+                        json.dumps(trails, ensure_ascii=False, indent=2))
 
     print("== Dream-RSI Stage 2+3 dreaming ==")
     print(f"worlds={len(history)}  W={W} K2={K2} M={M} beta_grid={beta_grid} beta1={beta1} beta2={beta2}"

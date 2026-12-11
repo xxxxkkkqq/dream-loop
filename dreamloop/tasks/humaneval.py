@@ -11,7 +11,7 @@ def _download_raw(cache_dir):
         os.makedirs(cache_dir, exist_ok=True)
         print(f"downloading {HUMANEVAL_URL} ...")
         with urllib.request.urlopen(HUMANEVAL_URL, timeout=60) as r, open(gz, "wb") as fo:
-            fo.write(r.read())  # explicit timeout: a hung network must not stall the whole wake
+            fo.write(r.read())  # explicit timeout: a hung network must not stall exploration
     tasks = []
     with gzip.open(gz, "rt", encoding="utf-8") as f:
         for line in f:

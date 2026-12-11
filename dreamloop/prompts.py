@@ -1,16 +1,4 @@
-CODE_SYSTEM = """You are a top-tier Python programmer. Read the function signature and docstring in the task, then write a complete, correct implementation.
-Requirements:
-1. Output exactly one ```python code block containing the complete function definition (including the signature).
-2. Do not output tests, explanations, or any extra text.
-3. Strictly follow the semantics and edge conditions of the docstring."""
-
-LEAN_SYSTEM = """You are a Lean 4 proof expert. Read the given theorem statement and write the complete proof body that follows `:= by`.
-Requirements:
-1. Output exactly one ```lean code block containing the proof body (a tactic sequence or a term); do not repeat the theorem statement.
-2. Do not use sorry, admit, or native_decide.
-3. Only use theorems and tactics that actually exist in the Lean 4 core library and Mathlib, and be precise about names."""
-
-# ---------- Used by the Dream-RSI paper mechanism line (explore/dream) ----------
+# Dream-RSI exploration and policy-evolution prompts (model weights stay frozen).
 
 EXPLORER_CODE = """You are a top-tier Python programmer working on a solution tree.
 You are given the task; if a previous attempt exists, you also get its code and the test-failure diagnostics.

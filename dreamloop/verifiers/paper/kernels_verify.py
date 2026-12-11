@@ -97,6 +97,9 @@ def run(artifact, task, cfg=None):
     except SyntaxError as e:
         return 0.0, "fail", f"compile: SyntaxError: {e}"
 
+    import os
+    if os.environ.get("DREAMLOOP_CPU_ONLY") == "1":
+        return 0.0, "error", "GPU verification is disabled by DREAMLOOP_CPU_ONLY"
     try:
         import torch
     except ImportError:
@@ -119,7 +122,7 @@ def run(artifact, task, cfg=None):
              "harness.py": harness}
     # nproc must be generous: CUDA init fails outright with Error 304 under a low RLIMIT_NPROC
     out, err, rc, timed_out = run_program(files, "harness.py", timeout=timeout,
-                                          mem_mb=None, nproc=4096)
+                                          mem_mb=None, nproc=4096, allow_gpu=True)
 
     if timed_out:
         return 0.0, "fail", f"timeout after {timeout}s"

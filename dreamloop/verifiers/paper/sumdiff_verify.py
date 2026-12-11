@@ -22,12 +22,27 @@ print("__SUMDIFF__ " + json.dumps(values), flush=True)
 '''
 
 
+def _stats(values):
+    """Return (Γ(A), |A+A|, |A−A|) in a single symmetric pass over sorted distinct ints."""
+    vals = sorted(values)
+    n = len(vals)
+    sums = set()
+    pos_diffs = set()
+    for i, a in enumerate(vals):
+        sums.add(a + a)
+        for j in range(i + 1, n):
+            b = vals[j]
+            sums.add(a + b)
+            pos_diffs.add(b - a)
+    n_sum = len(sums)
+    n_diff = 1 + 2 * len(pos_diffs)  # 0 plus symmetric ±(b - a)
+    gamma = math.log(n_sum / n) / math.log(n_diff / n)
+    return gamma, n_sum, n_diff
+
+
 def _objective(values):
     """Γ(A) = log(|A+A|/|A|) / log(|A−A|/|A|); input is a validated list of ints."""
-    n = len(values)
-    sums = {a + b for a in values for b in values}
-    diffs = {a - b for a in values for b in values}
-    return math.log(len(sums) / n) / math.log(len(diffs) / n)
+    return _stats(values)[0]
 
 
 def run(artifact, task, cfg=None):
@@ -87,8 +102,6 @@ def run(artifact, task, cfg=None):
         return 0.0, "fail", (f"infeasible: element span {max(cleaned) - min(cleaned)} "
                              f"exceeds the guardrail {max_spread}")
 
-    gamma = _objective(cleaned)
-    n_sum = len({a + b for a in cleaned for b in cleaned})
-    n_diff = len({a - b for a in cleaned for b in cleaned})
+    gamma, n_sum, n_diff = _stats(cleaned)
     return (float(gamma), "pass",
             f"Gamma={gamma:.6f} (|A|={len(cleaned)}, |A+A|={n_sum}, |A−A|={n_diff})")

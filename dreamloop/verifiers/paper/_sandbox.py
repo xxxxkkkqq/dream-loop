@@ -14,14 +14,15 @@ too). Differences:
   timing noise would pollute lasso's timing comparison (reference and candidate
   must be timed under identical conditions);
 - NPROC cap raised to 512 (headroom for candidate code that builds thread pools);
-- environment variables use the minimal set (python_exec.minimal_env): secrets
+- environment variables use the minimal set (isolation.minimal_env): secrets
   (API keys etc.) and unrelated variables never reach the candidate process.
 
-Also not strong isolation; run untrusted third-party code inside a container.
+Executes inside ``dlbox`` strong isolation by default (``require_strong=True``).
 """
-import os, subprocess, tempfile
+import os
+import tempfile
 
-from ..python_exec import _kill_group, dlbox_prefix, minimal_env, sandbox_argv
+from ...isolation import IsolationError, candidate_hidden_paths, minimal_env, run_command
 
 # Single-threaded BLAS: fair timing + no collision with the process limit
 # (-I only ignores PYTHON*, these variables still apply)
@@ -29,22 +30,8 @@ PINNED_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
               "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
 
 
-def _limit(cpu_seconds, mem_mb, nproc=512):
-    """CPU time / address space / process count, three limits; mem_mb=None means
-    no address-space cap. setrlimit only takes ints, so float timeouts (e.g. 30.0s)
-    are truncated here.
-    nproc must not be too low: CUDA init fails (Error 304); the kernels domain uses 4096."""
-    import resource
-    cpu = max(1, int(cpu_seconds))
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-    if mem_mb is not None:
-        mem = max(1, int(mem_mb)) * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
-    resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
-
-
 def run_program(files, entry, timeout, mem_mb=1024, argv=None, pin_threads=True,
-                nproc=512):
+                nproc=512, allow_gpu=False):
     """Run the entry script inside a restricted subprocess.
 
     files: {relative filename: source}, all written into one temp dir (also the cwd);
@@ -70,17 +57,11 @@ def run_program(files, entry, timeout, mem_mb=1024, argv=None, pin_threads=True,
             else:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(src)
-        prefix = dlbox_prefix(td, timeout, mem_mb, nproc)
-        cmd = sandbox_argv(prefix, cmd, env)
-        extra = {} if prefix else {"preexec_fn": lambda: _limit(timeout, mem_mb, nproc)}
-        p = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            cwd=td, env=env, start_new_session=True, **extra)
         try:
-            out, err = p.communicate(timeout=timeout)
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            _kill_group(p)
-            out, err = p.communicate()
-            timed_out = True
-    return out or "", err or "", p.returncode, timed_out
+            out, err, rc, timed_out = run_command(
+                cmd, cwd=td, timeout=timeout, mem_mb=mem_mb, nproc=nproc,
+                env=env, mask_home=True, require_strong=True,
+                hidden_paths=candidate_hidden_paths(td), allow_gpu=allow_gpu)
+        except IsolationError as exc:
+            return "", str(exc), 125, False
+    return out or "", err or "", rc, timed_out

@@ -1,16 +1,14 @@
-"""OpenAI-compatible client and text parsing shared by the dreaming subsystem
-(explore / dream).
+"""OpenAI-compatible client and code-fence parsing for Dream-RSI (explore / dream).
 
-Keeps the same endpoint conventions as agent.py's older client (config.api) but
-is implemented independently, so the original weight-upgrade line stays
-untouched. The fence regex covers python/py/lean/lean4 (the old line's regex
-choked on lean fences; that bug is not carried over here).
+Reads endpoint settings from config.api and supports python/py/lean/lean4 fences.
 """
 import os, re, time
 
 import requests
 
 FENCE = re.compile(r"```(?:python|py|lean|lean4)?\s*\n(.*?)```", re.S)
+_PYTHON_FENCE = re.compile(r"```python\s*\n(.*?)```", re.S)
+_PLAIN_FENCE = re.compile(r"```\s*\n(.*?)```", re.S)
 
 
 def chat(cfg, system, user, temperature, max_tokens=2048):
@@ -52,10 +50,10 @@ def extract_fence(text, fallback_raw=True):
 
 def extract_python(text):
     """Policy-developer agent reply -> complete policy source; None if unrecognized."""
-    m = re.search(r"```python\s*\n(.*?)```", text or "", re.S)
+    m = _PYTHON_FENCE.search(text or "")
     if m:
         return m.group(1).strip()
-    m = re.search(r"```\s*\n(.*?)```", text or "", re.S)
+    m = _PLAIN_FENCE.search(text or "")
     if m and "class OptimalPolicy" in m.group(1):
         return m.group(1).strip()
     if "class OptimalPolicy" in (text or ""):

@@ -1,8 +1,5 @@
 requests
 pyyaml
-# Training needs (GPU machine):
-# torch transformers peft trl datasets
-#
 # ----- Paper task domains (dreamloop/tasks/paper + dreamloop/verifiers/paper) -----
 # Hard dependencies of the packing / sumdiff / autocorr verifiers (when missing,
 # the domain returns a readable error, score 0):
@@ -13,6 +10,6 @@ scikit-learn>=1.4
 # Optional; search-style candidates for autocorr/sumdiff may want it (the verifier
 # itself does not require it):
 # scipy
-# Only the kernels task domain needs this, and it must be CUDA (without torch/CUDA
-# the domain returns a readable error, score 0):
+# Optional; only the KernelBench CUDA benchmark domain (paper/kernels) uses CUDA
+# (no model weights are ever trained):
 # torch --index-url https://download.pytorch.org/whl/cu121

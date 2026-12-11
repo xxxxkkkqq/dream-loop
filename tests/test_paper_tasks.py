@@ -227,6 +227,13 @@ def check_kernels():
     score, verdict, log = kernels_verify.run("def not_a_class():\n    pass\n", ln, CFG)
     assert score == 0.0 and verdict == "fail" and "ModelNew" in log, (verdict, log)
 
+    if os.environ.get("DREAMLOOP_CPU_ONLY") == "1":
+        score, verdict, log = kernels_verify.run(ln.meta["mock_artifact"], ln, CFG)
+        assert (score, verdict) == (0.0, "error") and "DREAMLOOP_CPU_ONLY" in log, (verdict, log)
+        print(f"  CPU-only guard path: {log[:60]}")
+        print("check_kernels OK")
+        return
+
     import torch
     if torch.cuda.is_available():
         t0 = time.time()

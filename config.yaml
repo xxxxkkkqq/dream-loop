@@ -4,27 +4,7 @@ api:
   model: "deepseek-chat"
   timeout: 120
 
-wake:
-  attempts_per_task: 4      # samples per task (temperature diversity -> failed samples feed DPO)
-  temperature: 0.9
-  tasks_per_run: 20
-  skip_solved: true         # tasks that already passed are not repeated
-  seed: null                # set an integer to make task picks reproducible (null = different each run)
-
-night:
-  replay_ratio: 0.3         # share of old (replayed) successes in SFT, against forgetting
-  max_episodes_per_task: 1  # how many SFT samples a single task may contribute at most
-  seed: 42                  # training seed (HF's default is also 42; made explicit here)
-  dpo_beta: 0.1             # DPO beta for night-train --dpo
-
-gate:
-  probes_file: "probes/probe_tasks.json"
-  min_probe_pass: 0.6       # minimum probe pass rate for a candidate adapter
-  regression_tolerance: 0.05 # maximum allowed drop versus the baseline
-  n_attempts: 3             # samples per probe (pass@k), reduces single-sample variance
-  temperature: 0.2          # probe sampling temperature
-
-dream:                        # ===== Dream-RSI paper mechanism line (explore / dream) =====
+dream:                        # ===== Dream-RSI policy evolution (model frozen; only policy code evolves) =====
   workers: 10                 # W: concurrent agent workers (official Table 3)
   branches: 10                # B: fixed root branches per online round
   refine: 10                  # R: refinement attempts after each root
@@ -42,13 +22,9 @@ dream:                        # ===== Dream-RSI paper mechanism line (explore / 
   policy_config: {}           # dict passed to OptimalPolicy.config; the developer agent may switch to other keys
 
 paths:
-  hippocampus: "data/hippocampus.jsonl"
   task_cache: "data/tasks"
   paper_cache: "data/cache/paper"        # reference cache of the paper task domains (lasso's sklearn reference etc.)
-  adapters: "data/adapters"
-  sft_out: "data/sft"
-  dpo_out: "data/dpo"
-  policy_dir: "data/policies"          # policy file and candidate revisions (the paper's only rewritten artifact)
+  policy_dir: "data/policies"            # policy file and candidate revisions (the only rewritten artifact)
   policy_file: "data/policies/policy.py"
   dream_history: "data/dreams/trees.jsonl"   # discovery-tree history = the replay world pool
   dream_selection: "data/policies/selection.json"

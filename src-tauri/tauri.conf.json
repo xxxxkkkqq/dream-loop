@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Dream loop Workbench",
+  "version": "0.1.0",
+  "identifier": "dev.dreamloop.workbench",
+  "build": {
+    "frontendDist": "../web"
+  },
+  "bundle": {
+    "active": true,
+    "resources": {
+      "../config.yaml": "backend/config.yaml",
+      "../requirements.txt": "backend/requirements.txt",
+      "../dreamloop/*.py": "backend/dreamloop",
+      "../dreamloop/evaluators/*.py": "backend/dreamloop/evaluators",
+      "../dreamloop/policy/*.py": "backend/dreamloop/policy",
+      "../dreamloop/tasks/*.py": "backend/dreamloop/tasks",
+      "../dreamloop/tasks/paper/*.py": "backend/dreamloop/tasks/paper",
+      "../dreamloop/verifiers/*.py": "backend/dreamloop/verifiers",
+      "../dreamloop/verifiers/paper/*.py": "backend/dreamloop/verifiers/paper",
+      "../dreamloop/workbench/*.py": "backend/dreamloop/workbench",
+      "../dreamloop/workbench/library/*.py": "backend/dreamloop/workbench/library",
+      "python/desktop_backend.py": "backend/desktop_backend.py"
+    },
+    "icon": [],
+    "category": "DeveloperTool"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [{"label": "main", "title": "Dream loop Workbench", "width": 1440, "height": 900}],
+    "security": {
+      "capabilities": ["desktop-backend"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'"
+    }
+  }
+}

@@ -10,8 +10,6 @@ a sanity reference and never hardcoded.
 mock_artifact is a grid of equal-radius circles: feasible but far from optimal
 (Σr ≈ 1.95 vs 2.636 at n=26).
 """
-import math
-
 from ..base import Task, save_cache, load_cache
 
 FEAS_TOL = 1e-7   # verification tolerance: a violation ≤ 1e-7 counts as feasible (the paper's inequalities are real-valued; floats need slack)

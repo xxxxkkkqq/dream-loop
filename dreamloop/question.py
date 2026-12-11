@@ -37,9 +37,9 @@ class ActionMeta:
 class LLMDesignedMethod:
     """Policy base class (the paper's Appendix B.2 OptimalPolicy(LLMDesignedMethod)).
 
-    The policy file is loaded by policy_loader via exec, which injects this name
-    into the namespace, so the policy file needs no imports and cannot reach any
-    other module of the repo. The harness instantiates it as cls(config=dict):
+    The isolated policy worker injects a compatible base class. This definition
+    remains for trusted legacy self-tests; Python imports are not restricted by
+    injecting a name. The harness instantiates the class as cls(config=dict):
     subclasses may omit __init__ (using this default) or override it and read
     their own config keys.
     """
@@ -51,11 +51,9 @@ class LLMDesignedMethod:
 class _PolicyView:
     """The object handed to the policy: exposes only the observation/decision surface.
 
-    _tree, revealed, trail, executor and other internal state are unreachable by
-    construction — the paper's "every decision must be explainable by the current
-    prefix" is thereby upgraded from a naming convention to a construction
-    guarantee. Bypassing it via reflection remains theoretically possible and is
-    treated as cheating (see README).
+    Legacy convenience facade for trusted in-process self-tests, not a security
+    boundary. Production uses policy_runtime's serialized prefix in an isolated
+    process; it never hands this Python object to generated code.
     """
 
     def __init__(self, q):
@@ -169,20 +167,24 @@ class Question:
         return self._view
 
     # ---------------- observation surface (depends only on the revealed prefix) ----------------
-    def _make_obs(self, node):
+    def _make_obs(self, node, *, n_valid=None, n_total=None):
         parent = self._tree.nodes[node.parent_id] if node.parent_id else None
-        revealed = [self._tree.nodes[n] for n in self._tree.creation_order
-                    if n in self.revealed and n != ROOT]
+        if n_valid is None or n_total is None:
+            n_total = len(self.revealed) - (1 if ROOT in self.revealed else 0)
+            n_valid = sum(1 for n in self.revealed if n != ROOT and self._tree.nodes[n].valid)
         return Observation(
             branch=node.node_id, parent=node.parent_id, attempt=(node.attempt if node.attempt is not None else node.created_idx),
             depth=node.depth, score=node.score, evaluated=bool(node.evaluated), valid=node.valid,
             fail_class=node.fail_class, error=(node.diagnostics or "")[: self._error_head],
             delta_vs_baseline=node.score - self._tree.baseline_score,
             delta_vs_parent=(node.score - parent.score) if parent else 0.0,
-            n_valid=sum(1 for x in revealed if x.valid), n_total=len(revealed))
+            n_valid=n_valid, n_total=n_total)
 
     def observed(self):
-        observations = [self._make_obs(self._tree.nodes[n]) for n in self._tree.creation_order
+        n_total = len(self.revealed) - (1 if ROOT in self.revealed else 0)
+        n_valid = sum(1 for n in self.revealed if n != ROOT and self._tree.nodes[n].valid)
+        observations = [self._make_obs(self._tree.nodes[n], n_valid=n_valid, n_total=n_total)
+                        for n in self._tree.creation_order
                         if n in self.revealed and n != ROOT]
         if self._fixed_grid:
             return {obs.branch: obs for obs in observations}
@@ -190,7 +192,7 @@ class Question:
 
     @property
     def budget_spent(self):
-        return len([n for n in self.revealed if n != ROOT])
+        return len(self.revealed) - (1 if ROOT in self.revealed else 0)
 
     @property
     def best_so_far(self):
@@ -275,7 +277,8 @@ class Question:
         """One decision round: cells is a batch of legal nodes (set semantics, dedup
         keeping order, truncated to W). Returns the newly revealed observations for
         this round; an empty-haul batch means this world has nothing left to reveal."""
-        cells = [c for c in dict.fromkeys(cells or []) if c in set(self.legal_actions())]
+        legal = set(self.legal_actions())
+        cells = [c for c in dict.fromkeys(cells or []) if c in legal]
         if self.rounds >= self._round_cap:
             return []
         if not cells and self._fixed_grid:
@@ -358,22 +361,20 @@ class Question:
         return None
 
     # ---------------- the paper's equation 1 ----------------
-    def get_cost_per_branch_active(self):
-        counts = {}
-        for node_id in self.revealed:
-            if node_id == ROOT:
-                continue
-            branch = self._tree.nodes[node_id].branch
-            counts[branch] = counts.get(branch, 0) + 1
-        return [counts[b] for b in sorted(counts)]
-
     def equation1(self, beta1, beta2):
         """V = max(revealed s_v) − β1·N + β2·N/max(1,k).
         N = number of revealed non-root nodes (execution cost), k = decision rounds
         used; the β2 term rewards average attempts per round (parallelism)."""
-        obs = self.observed()
-        values = list(obs.values()) if isinstance(obs, dict) else obs
-        n, k = len(values), self.rounds
-        best = max((o.score for o in values), default=0.0)
+        nodes = self._tree.nodes
+        n = 0
+        best = 0.0
+        for node_id in self.revealed:
+            if node_id == ROOT:
+                continue
+            n += 1
+            score = nodes[node_id].score
+            if n == 1 or score > best:
+                best = score
+        k = self.rounds
         return best - beta1 * n + beta2 * (n / max(1, k)), {
             "N": n, "k": k, "effective_k": self.effective_sequential_rounds, "best": best}

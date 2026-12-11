@@ -118,12 +118,8 @@ class DiscoveryTree:
         self.agent_calls += int(agent_calls)
         return node
 
-    def children_of(self, node_id):
-        return [self.nodes[n] for n in self.creation_order if self.nodes[n].parent_id == node_id]
-
     def best_score(self):
-        scores = [n.score for n in self.nodes.values() if n.parent_id is not None]
-        return max(scores) if scores else 0.0
+        return max((n.score for n in self.nodes.values() if n.parent_id is not None), default=0.0)
 
     # ---------- serialization: one tree per line ----------
     def to_dict(self):
@@ -167,7 +163,7 @@ def load_history(path):
 
 def save_history(trees, path):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        for t in trees:
-            f.write(json.dumps(t.to_dict(), ensure_ascii=False) + "\n")
+    from .policy_runtime import atomic_policy_write
+    atomic_policy_write(path, "".join(json.dumps(t.to_dict(), ensure_ascii=False, allow_nan=False) + "\n"
+                                     for t in trees))
     return path
